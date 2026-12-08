@@ -1,5 +1,10 @@
-import express, { type Express, type RequestHandler } from 'express';
+import express, {
+  type Express,
+  type RequestHandler,
+  type Response,
+} from 'express';
 import { readFileSync } from 'node:fs';
+import { STATUS_CODES } from 'node:http';
 import path from 'node:path';
 import { FrameworkError, notFound } from './http/errors';
 
@@ -19,6 +24,32 @@ const UI_ASSETS = path.dirname(require.resolve('swagger-ui-dist/package.json'));
 // An asset path that still climbs out of the asset folder after normalizing
 // is refused rather than treated as missing.
 const UP_PATH = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
+
+// Headers send() may have set before failing; the original's error response
+// carries none of them.
+const ASSET_HEADERS = [
+  'Accept-Ranges',
+  'Cache-Control',
+  'Content-Length',
+  'Content-Range',
+  'Content-Type',
+  'ETag',
+  'Last-Modified',
+];
+
+/*
+ * Static-serving failures (for example an unsatisfiable Range) reach the
+ * original's exception filter, which answers with a JSON body
+ * {"statusCode": code, "message": "<status text>"}.
+ */
+function toAssetError(err: unknown, res: Response): unknown {
+  const e = err as { statusCode?: number; status?: number; message?: string };
+  const statusCode = e?.statusCode ?? e?.status;
+  if (typeof statusCode !== 'number' || statusCode < 400) return err;
+  for (const header of ASSET_HEADERS) res.removeHeader(header);
+  const message = e.message || STATUS_CODES[statusCode] || 'Error';
+  return new FrameworkError(statusCode, message);
+}
 
 const STATIC_CONTENT_TYPES: Record<string, string> = {
   '.css': 'text/css; charset=utf-8',
@@ -82,7 +113,13 @@ export function registerSwagger(app: Express) {
         next(new FrameworkError(403, 'Forbidden'));
         return;
       }
-      assets(req, res, next);
+      assets(req, res, (err) => {
+        if (err) {
+          next(toAssetError(err, res));
+          return;
+        }
+        next();
+      });
       return;
     }
     next();

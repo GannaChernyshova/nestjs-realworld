@@ -1,4 +1,6 @@
 import type { ErrorRequestHandler, RequestHandler } from 'express';
+import { STATUS_CODES } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { Prisma } from '../generated/prisma/client';
 
 /** Errors raised by application code. The body is sent as-is. */
@@ -30,6 +32,43 @@ export class FrameworkError extends Error {
   }
 }
 
+/*
+ * Handles request-level protocol errors (oversized headers, parse failures,
+ * timeouts) exactly like the original server: a JSON body written straight
+ * to the socket, then the socket is closed.
+ */
+export function clientErrorHandler(
+  err: NodeJS.ErrnoException & { statusCode?: number },
+  socket: Duplex,
+) {
+  if (err.code === 'ECONNRESET' || socket.destroyed) {
+    return;
+  }
+
+  let statusCode: number;
+  let message: string;
+  if (err.code === 'ERR_HTTP_REQUEST_TIMEOUT') {
+    statusCode = 408;
+    message = 'Client Timeout';
+  } else if (err.code === 'HPE_HEADER_OVERFLOW') {
+    statusCode = 431;
+    message = 'Exceeded maximum allowed HTTP header size';
+  } else {
+    statusCode = 400;
+    message = 'Client Error';
+  }
+
+  const body = `{"error":"${STATUS_CODES[statusCode]}","message":"${message}","statusCode":${statusCode}}`;
+  if (socket.writable) {
+    socket.write(
+      `HTTP/1.1 ${statusCode} ${STATUS_CODES[statusCode]}\r\n` +
+        `Content-Length: ${body.length}\r\n` +
+        'Content-Type: application/json\r\n' +
+        `\r\n${body}`,
+    );
+  }
+  socket.destroy(err);
+}
 export const notFoundHandler: RequestHandler = (req, res) => {
   res.status(404).json({
     message: `Cannot ${req.method} ${req.originalUrl}`,
