@@ -16,7 +16,8 @@ const ROOT = path.resolve(
 const SAVED = path.join(ROOT, 'swagger');
 const UI_ASSETS = path.dirname(require.resolve('swagger-ui-dist/package.json'));
 
-// A ".." segment in an asset path is refused rather than treated as missing.
+// An asset path that still climbs out of the asset folder after normalizing
+// is refused rather than treated as missing.
 const UP_PATH = /(?:^|[\\/])\.\.(?:[\\/]|$)/;
 
 const STATIC_CONTENT_TYPES: Record<string, string> = {
@@ -74,7 +75,10 @@ export function registerSwagger(app: Express) {
   });
   app.use('/api', (req, res, next) => {
     if (req.method === 'GET' || req.method === 'HEAD') {
-      if (UP_PATH.test(decodeURIComponent(req.path))) {
+      const relative = path.normalize(
+        '.' + path.sep + decodeURIComponent(req.path),
+      );
+      if (UP_PATH.test(relative)) {
         next(new FrameworkError(403, 'Forbidden'));
         return;
       }
