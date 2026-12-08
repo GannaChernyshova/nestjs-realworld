@@ -1,11 +1,9 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { User } from '../generated/prisma/client';
-import { UpdateUserDTO } from './dto/update-user.dto';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaClient, User } from '../generated/prisma/client';
+import { badRequest } from '../http/errors';
+import { UpdateUserDTO } from './user.dto';
 
-@Injectable()
 export class UserService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaClient) {}
 
   public async update(dto: UpdateUserDTO, user: User) {
     if (
@@ -19,7 +17,7 @@ export class UserService {
         },
       })) > 0
     ) {
-      throw new BadRequestException('This email is already used');
+      throw badRequest('This email is already used');
     }
 
     return await this.prisma.user.update({

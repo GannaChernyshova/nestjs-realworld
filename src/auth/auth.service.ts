@@ -1,16 +1,10 @@
 import { verify } from 'argon2';
-import { JwtService } from '@nestjs/jwt';
-import { UserDTO } from '../user/dto/current-user.dto';
-import { Injectable } from '@nestjs/common';
-import { User } from '../generated/prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import jwt from 'jsonwebtoken';
+import { PrismaClient, User } from '../generated/prisma/client';
+import { toUserDTO } from '../user/user.dto';
 
-@Injectable()
 export class AuthService {
-  constructor(
-    private prisma: PrismaService,
-    private jwtService: JwtService,
-  ) {}
+  constructor(private readonly prisma: PrismaClient) {}
 
   public async validateUser(email: string, password: string) {
     const user = await this.prisma.user.findFirst({ where: { email } });
@@ -27,12 +21,13 @@ export class AuthService {
   }
 
   public async getUserWithToken(user: User) {
-    return UserDTO.map(
+    return toUserDTO(
       user,
-      this.jwtService.sign({
-        username: user.name,
-        sub: user.id,
-      }),
+      jwt.sign(
+        { username: user.name, sub: user.id },
+        process.env.JWT_SECRET as string,
+        { expiresIn: '7d' },
+      ),
     );
   }
 }
