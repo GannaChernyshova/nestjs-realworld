@@ -1,9 +1,7 @@
-import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaClient } from '../generated/prisma/client';
 
-@Injectable()
 export class TagsService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaClient) {}
 
   async list() {
     return (await this.prisma.tag.findMany({ orderBy: { name: 'asc' } })).map(

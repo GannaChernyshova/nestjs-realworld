@@ -1,15 +1,20 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
 import { hash } from 'argon2';
-import { NewUserDTO } from './dto/register.dto';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaClient } from '../generated/prisma/client';
+import { badRequest } from '../http/errors';
 
-@Injectable()
+/** Body of POST /api/users. Not validated, as in the original. */
+export interface NewUserDTO {
+  email: string;
+  username: string;
+  password: string;
+}
+
 export class UsersService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaClient) {}
 
   public async register(dto: NewUserDTO) {
     if ((await this.prisma.user.count({ where: { email: dto.email } })) > 0) {
-      throw new BadRequestException('This email is already used');
+      throw badRequest('This email is already used');
     }
 
     return await this.prisma.user.create({

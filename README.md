@@ -1,62 +1,103 @@
 # Conduit API
 
-NestJS + Express backend implementing the [RealWorld](https://github.com/gothinkster/realworld) "Conduit" spec — a Medium-style blogging platform with users, articles, comments, tags, and profiles.
+Express + TypeScript backend implementing the [RealWorld](https://github.com/gothinkster/realworld) "Conduit" spec: a Medium-style blogging platform with users, articles, comments, tags, and profiles.
 
-## Architecture
+This app was migrated from NestJS 11 on Fastify 5 to plain Express 5. The migration kept the HTTP behavior the same, bugs included (see [Known behavior](#known-behavior)).
 
-The app follows NestJS conventions with a modular structure:
+## Stack
 
-- **Modules** — each feature (`articles`, `users`, `profiles`, `auth`, `tags`) is a self-contained NestJS module with its own controller, service, and DTOs
-- **ORM** — TypeORM with PostgreSQL. Models use decorators (`@Entity`, `@Column`, `@ManyToMany`) and repositories are injected via `@InjectRepository()`
-- **Auth** — Passport.js with `express-session` middleware for session-based auth. JWT is only used for the API token response field, not for request authentication
-- **Validation** — `class-validator` decorators on DTOs, enforced by NestJS `ValidationPipe`
-- **Error handling** — custom `ExceptionFilter` catches Prisma/TypeORM errors and maps them to RealWorld-compatible JSON error responses
+- **HTTP:** Express 5, no framework on top.
+- **Database:** Prisma 7 with SQLite (through the `better-sqlite3` driver adapter). The schema is in `prisma/schema.prisma`.
+- **Auth:** Passport. `passport-local` checks email and password at login, `passport-jwt` checks the token on other requests. Passwords are hashed with argon2. Tokens are JWTs signed with `JWT_SECRET`, valid for 7 days, and sent as `Authorization: Token <jwt>`.
+- **API docs:** Swagger UI served from a saved OpenAPI document.
 
-### Key files
+## Project layout
 
 | Path | Purpose |
 |------|---------|
-| `src/app.module.ts` | Root module — imports all feature modules |
-| `src/auth/` | Auth module with Passport local strategy + session guard |
-| `src/articles/` | Articles CRUD + favorites + feed |
-| `src/profiles/` | User profiles + follow/unfollow |
-| `src/config/` | TypeORM database configuration |
-| `src/middleware/auth.middleware.ts` | Express middleware that extracts user from session |
+| `src/main.ts` | Starts the server on port 3000 (all interfaces). |
+| `src/app.ts` | `createApp()`: builds the Express app, wires middleware and routes. |
+| `src/prisma.ts` | Shared Prisma client, configured from `DATABASE_URL`. |
+| `src/auth/` | Token signing and Passport strategies (`requireAuth`, `optionalAuth`, `loginAuth`). |
+| `src/users/`, `src/user/` | Registration and login; the current user (read and update). |
+| `src/profiles/` | Profiles and follow/unfollow. |
+| `src/articles/` | Articles, feed, favorites; `comments/` holds article comments. |
+| `src/tags/` | Tag list. |
+| `src/http/` | Request handling that reproduces the original server: body parsing, CORS, URL decoding, routing rules, and error responses. |
+| `src/swagger.ts`, `swagger/` | Swagger UI and the saved OpenAPI document. |
+| `test/` | API tests (Jest + supertest). |
+
+Each feature folder has a `*.service.ts` with the database logic, a `*.routes.ts` that registers its Express routes, and `*.dto.ts` mappers that shape the JSON responses.
 
 ## Setup
 
-### Prerequisites
-
-- Node.js 18+
-- PostgreSQL 14+ (or use Docker: `docker-compose up -d`)
-
-### Install and run
+Requires Node.js 22 or newer.
 
 ```sh
 npm install
-cp .env.example .env          # configure your PostgreSQL connection string
-npm run typeorm:migrate        # run database migrations
-npm run seed                   # populate with sample data
-npm run start:dev              # starts on http://localhost:3000
+cp .env.example .env
+npm run setup        # generates the Prisma client and creates the SQLite database
+npm run build
+node dist/src/main.js   # or: npm start
 ```
+
+The API is then at `http://localhost:3000/api`. For development, `npm run start:dev` runs `src/main.ts` with reload on change.
 
 ### Environment variables
 
-| Variable | Description | Default |
+| Variable | Description | Example (`.env.example`) |
 |----------|-------------|---------|
-| `DATABASE_URL` | PostgreSQL connection string | `postgresql://conduit:conduit@localhost:5432/conduit` |
-| `SESSION_SECRET` | Express session signing key | `keyboard-cat` |
-| `JWT_SECRET` | Secret for generating API tokens | `secret-key` |
-| `PORT` | Server port | `3000` |
+| `DATABASE_URL` | SQLite file to use | `file:./prisma/dev.db` |
+| `JWT_SECRET` | Secret for signing and checking tokens | `secret-key` |
+
+The port is fixed at 3000.
+
+## API
+
+All routes are under `/api`.
+
+| Method | Path | Auth |
+|--------|------|------|
+| POST | `/users/login` | none (email and password in the body) |
+| POST | `/users` | none |
+| GET, PUT | `/user` | required |
+| GET | `/profiles/:username` | optional |
+| POST, DELETE | `/profiles/:username/follow` | required |
+| GET | `/articles` (filters: `tag`, `author`, `favorited`, `limit`, `offset`) | optional |
+| GET | `/articles/feed` (`limit`, `offset`) | required |
+| GET | `/articles/:slug` | optional |
+| POST | `/articles` | required |
+| PUT, DELETE | `/articles/:slug` | required |
+| POST, DELETE | `/articles/:slug/favorite` | required |
+| GET | `/articles/:slug/comments` | optional |
+| POST | `/articles/:slug/comments` | required |
+| DELETE | `/articles/:slug/comments/:commentId` | required |
+| GET | `/tags` | none |
 
 ### API documentation
 
-Swagger docs available at `http://localhost:3000/docs` after starting the server.
+- Swagger UI: `http://localhost:3000/api`
+- OpenAPI JSON: `http://localhost:3000/api-json`
+- OpenAPI YAML: `http://localhost:3000/api-yaml`
+
+These serve the files in `swagger/`, which were generated by the NestJS version of the app. They are not generated from the code anymore, so edit them by hand when the API changes.
 
 ## Testing
 
 ```sh
-npm run test           # unit tests
-npm run test:e2e       # end-to-end tests against running server
-npm run test:cov       # coverage report
+npm test
 ```
+
+This resets the test database named in `.env.testing` and runs the tests in `test/` against the app in-process.
+
+## Known behavior
+
+The migration preserved the original app's behavior exactly, including these known problems. They are deliberate for now, so fix them as separate changes:
+
+- **No input validation.** Request bodies are not validated. Missing or wrong-typed fields reach the database as-is.
+- **Missing `tagList` on article create** returns 500, but the article row is still created.
+- **500 instead of 4xx** for a duplicate username, a missing request body, and a non-numeric `limit` or `offset`.
+- **Database messages in 404 responses.** Unknown slugs, usernames, or comment ids return Prisma's error text, including internal file paths.
+- **Odd comment ids.** The comment id is converted with JavaScript number rules before the integer check, so an empty id is treated as `0` and ids like `0x10` or `1e1` are accepted.
+- **CORS preflights** always allow only `GET,HEAD,POST`, so browsers from other origins cannot send `PUT` or `DELETE`. A preflight without `Access-Control-Request-Method` gets 400 "Invalid Preflight Request".
+- **Content types.** Only JSON, `text/plain`, and form-encoded bodies are accepted. Other types get 415. Bodies over 1 MiB get 413.

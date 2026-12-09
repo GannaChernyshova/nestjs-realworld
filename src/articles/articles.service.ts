@@ -1,16 +1,25 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
-import { PagedQuery } from '../pagination';
-import { NewArticleDTO } from './dto/article-create.dto';
-import { UpdateArticleDTO } from './dto/article-update.dto';
-import { ArticleDTO } from './dto/article.dto';
-import { ArticlesListQuery } from './queries/articles.query';
 import slugify from 'slugify';
-import { User } from '../generated/prisma/client';
-import { PrismaService } from '../prisma/prisma.service';
+import { PrismaClient, User } from '../generated/prisma/client';
+import { badRequest } from '../http/errors';
+import { PagedQuery } from '../pagination';
+import {
+  articleInclude,
+  NewArticleDTO,
+  toArticleDTO,
+  UpdateArticleDTO,
+} from './article.dto';
 
-@Injectable()
+export interface ArticlesListQuery extends PagedQuery {
+  /** Filter by author (username); matches part of the name */
+  author?: string;
+  /** Filter by favorites of a user (username) */
+  favorited?: string;
+  /** Filter by tag */
+  tag?: string;
+}
+
 export class ArticlesService {
-  constructor(private prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaClient) {}
 
   limit(query: PagedQuery) {
     const max = 20;
@@ -36,16 +45,12 @@ export class ArticlesService {
         orderBy: { id: 'desc' },
         take: this.limit(query),
         skip: query.offset,
-        include: {
-          favoredUsers: { include: { user: true } },
-          tags: { include: { tag: true } },
-          author: { include: { following: true } },
-        },
+        include: articleInclude,
       }),
       this.prisma.article.count({ where }),
     ]);
 
-    return [items.map((a) => ArticleDTO.map(a, currentUser)), +count] as const;
+    return [items.map((a) => toArticleDTO(a, currentUser)), +count] as const;
   }
 
   async feed(query: PagedQuery, currentUser: User) {
@@ -59,29 +64,21 @@ export class ArticlesService {
         orderBy: { id: 'desc' },
         take: this.limit(query),
         skip: query.offset,
-        include: {
-          favoredUsers: { include: { user: true } },
-          tags: { include: { tag: true } },
-          author: { include: { following: true } },
-        },
+        include: articleInclude,
       }),
       this.prisma.article.count({ where }),
     ]);
 
-    return [items.map((a) => ArticleDTO.map(a, currentUser)), +count] as const;
+    return [items.map((a) => toArticleDTO(a, currentUser)), +count] as const;
   }
 
   async get(slug: string, currentUser: User | null = null) {
     const article = await this.prisma.article.findUniqueOrThrow({
       where: { slug },
-      include: {
-        favoredUsers: { include: { user: true } },
-        tags: { include: { tag: true } },
-        author: { include: { following: true } },
-      },
+      include: articleInclude,
     });
 
-    return ArticleDTO.map(article, currentUser);
+    return toArticleDTO(article, currentUser);
   }
 
   async create(dto: NewArticleDTO, currentUser: User) {
@@ -92,7 +89,7 @@ export class ArticlesService {
         },
       })) > 0
     ) {
-      throw new BadRequestException('Article with same title already exist');
+      throw badRequest('Article with same title already exist');
     }
 
     const createdArticle = await this.prisma.article.create({
@@ -105,6 +102,8 @@ export class ArticlesService {
       },
     });
 
+    // tagList has no default: a request without it fails here, after the
+    // article row was created (preserved original behavior).
     for (const name of dto.tagList) {
       await this.prisma.tag.upsert({
         where: { name },
@@ -126,14 +125,10 @@ export class ArticlesService {
           },
         },
       },
-      include: {
-        favoredUsers: { include: { user: true } },
-        tags: { include: { tag: true } },
-        author: { include: { following: true } },
-      },
+      include: articleInclude,
     });
 
-    return ArticleDTO.map(updatedArticle, currentUser);
+    return toArticleDTO(updatedArticle, currentUser);
   }
 
   async update(slug: string, dto: UpdateArticleDTO, currentUser: User) {
@@ -145,18 +140,12 @@ export class ArticlesService {
     });
 
     if (article.author.id !== currentUser.id) {
-      throw new BadRequestException(
-        'You cannot edit article from other authors',
-      );
+      throw badRequest('You cannot edit article from other authors');
     }
 
     const updatedArticle = await this.prisma.article.update({
       where: { slug },
-      include: {
-        favoredUsers: { include: { user: true } },
-        tags: { include: { tag: true } },
-        author: { include: { following: true } },
-      },
+      include: articleInclude,
       data: {
         title: dto.title ?? article.title,
         description: dto.description ?? article.description,
@@ -164,7 +153,7 @@ export class ArticlesService {
       },
     });
 
-    return ArticleDTO.map(updatedArticle, currentUser);
+    return toArticleDTO(updatedArticle, currentUser);
   }
 
   async delete(slug: string, currentUser: User) {
@@ -176,9 +165,7 @@ export class ArticlesService {
     });
 
     if (article.author.id !== currentUser.id) {
-      throw new BadRequestException(
-        'You cannot edit article from other authors',
-      );
+      throw badRequest('You cannot edit article from other authors');
     }
 
     await this.prisma.article.delete({
@@ -189,25 +176,21 @@ export class ArticlesService {
   async favorite(slug: string, favorite: boolean, currentUser: User) {
     const article = await this.prisma.article.findUniqueOrThrow({
       where: { slug },
-      include: {
-        favoredUsers: { include: { user: true } },
-        tags: { include: { tag: true } },
-        author: { include: { following: true } },
-      },
+      include: articleInclude,
     });
 
     if (
       favorite &&
       article.favoredUsers.some((u) => u.user.id === currentUser.id)
     ) {
-      return ArticleDTO.map(article, currentUser);
+      return toArticleDTO(article, currentUser);
     }
 
     if (
       !favorite &&
       !article.favoredUsers.some((u) => u.user.id === currentUser.id)
     ) {
-      return ArticleDTO.map(article, currentUser);
+      return toArticleDTO(article, currentUser);
     }
 
     const updatedArticle = await this.prisma.article.update({
@@ -229,13 +212,9 @@ export class ArticlesService {
           }),
         },
       },
-      include: {
-        favoredUsers: { include: { user: true } },
-        tags: { include: { tag: true } },
-        author: { include: { following: true } },
-      },
+      include: articleInclude,
     });
 
-    return ArticleDTO.map(updatedArticle, currentUser);
+    return toArticleDTO(updatedArticle, currentUser);
   }
 }
